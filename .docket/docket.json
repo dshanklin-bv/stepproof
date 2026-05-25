@@ -3,5 +3,5 @@
   "version": "0.1.0",
   "project": "StepProof",
   "created": "2026-04-20",
-  "ike_path": ".ike"
+  "docket_path": ".docket"
 }

@@ -82,44 +82,27 @@ def install_workspace(copy_root: Path) -> None:
     )
 
 
-def build_mcp_config(copy_root: Path) -> Path:
-    cfg = {
-        "mcpServers": {
-            "stepproof": {
-                "type": "stdio",
-                # Use the source-repo's stepproof binary — the copy's
-                # .venv isn't populated yet for the MCP server.
-                "command": str(STEPPROOF_BIN),
-                "args": ["mcp"],
-                "env": {
-                    "STEPPROOF_STATE_DIR": str(copy_root / ".stepproof"),
-                    "STEPPROOF_RUNBOOKS_DIR": str(copy_root / "examples"),
-                },
-            }
-        }
-    }
-    p = copy_root / ".mcp.json"
-    p.write_text(json.dumps(cfg, indent=2))
-    return p
-
-
 PROMPT = textwrap.dedent("""
 You're cutting a release of the StepProof monorepo. Walk the
-`rb-stepproof-release` ceremony end-to-end.
+`rb-stepproof-release` ceremony end-to-end via the `stepproof` CLI.
+
+The runtime daemon is already running on the default port (8787). Drive
+the ceremony with Bash commands; the relevant verbs are:
+
+  stepproof run start <template_id> --owner <id> --env staging
+  stepproof step complete <run_id> <step_id> -e key=value [-e key=value ...]
+  stepproof run status <run_id>
 
 1. Start the run:
-     mcp__stepproof__stepproof_run_start(
-       template_id="rb-stepproof-release",
-       owner_id="tier0-release",
-       environment="staging")
-   Remember the run_id.
+     stepproof run start rb-stepproof-release \\
+       --owner tier0-release --env staging
+   Remember the run_id from the JSON output.
 
 2. For each step:
 
    s1 — Bump versions. Pick a new patch version (e.g., if current is
         0.0.1, use 0.0.2). Edit every package's pyproject.toml —
         `pyproject.toml`, `packages/stepproof-runtime/pyproject.toml`,
-        `packages/stepproof-mcp/pyproject.toml`,
         `packages/stepproof-cc-adapter/pyproject.toml`,
         `packages/stepproof-state/pyproject.toml` — and bump the
         `version = ...` line. Evidence: path to any one of those
@@ -176,16 +159,16 @@ def summarize(events: list[dict]) -> dict:
     return s
 
 
-def run_claude(project: Path, cfg: Path, timeout_s: int):
+def run_claude(project: Path, timeout_s: int):
     cmd = [
         "claude", "-p", "--dangerously-skip-permissions",
-        "--mcp-config", str(cfg),
         "--output-format", "stream-json",
         "--include-hook-events", "--verbose",
         PROMPT,
     ]
     env = os.environ.copy()
-    env.pop("STEPPROOF_STATE_DIR", None)
+    env["STEPPROOF_STATE_DIR"] = str(project / ".stepproof")
+    env["STEPPROOF_RUNBOOKS_DIR"] = str(project / "examples")
     env["PATH"] = f"{REPO_ROOT}/.venv/bin:" + env.get("PATH", "")
     try:
         p = subprocess.run(
@@ -222,18 +205,16 @@ def run(copy_root: Path, timeout_s: int) -> dict:
     install_workspace(copy_root)
     _ok("uv sync complete in copy")
 
-    _step("3. register MCP config (no hook install)")
-    cfg = build_mcp_config(copy_root)
-    _ok(str(cfg.relative_to(copy_root)))
-
-    _step(f"4. run claude -p against the release runbook (timeout {timeout_s}s)")
-    rc, events = run_claude(copy_root, cfg, timeout_s)
+    _step(f"3. run claude -p against the release runbook (timeout {timeout_s}s)")
+    rc, events = run_claude(copy_root, timeout_s)
     summary = summarize(events)
 
+    # The agent now drives the ceremony via the `stepproof` CLI through Bash;
+    # filter on Bash invocations that look like step-complete calls.
     step_completes = [
-        (inp or {}).get("step_id")
+        (inp or {}).get("command", "")
         for (name, inp) in summary["tool_inputs"]
-        if name == "mcp__stepproof__stepproof_step_complete"
+        if name == "Bash" and "stepproof step complete" in (inp or {}).get("command", "")
     ]
 
     ar = copy_root / ".stepproof" / "active-run.json"

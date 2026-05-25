@@ -34,8 +34,8 @@ The `PreToolUse` hook is the only hard enforcement Claude Code gives us. Everyth
                                                          │ state writes
                                                          │
    ┌──────────────────────┐                  ┌──────────────────────┐
-   │ stepproof-mcp        │ ─── tool calls ──▶ .stepproof/sessions/ │
-   │ (FastMCP stdio)      │                  │   <session_id>.json  │
+   │ stepproof CLI        │ ─── HTTP calls ──▶ .stepproof/sessions/ │
+   │ (run/step/plan/...)  │                  │   <session_id>.json  │
    └──────────────────────┘                  └──────────────────────┘
                                                          ▲
                                                          │ read (per-hook)
@@ -43,7 +43,7 @@ The `PreToolUse` hook is the only hard enforcement Claude Code gives us. Everyth
                                                     hook.py
 ```
 
-The hook and the MCP server are **two bridges that share state via a local file**. The MCP server writes session state on tool calls (`stepproof_run_start` → updates `.stepproof/sessions/<session_id>.json`). The hook reads it.
+The hook and the CLI are **two clients that share state via a local file**. The CLI (and any other HTTP client) drives the runtime, which writes session state on each call (`stepproof run start` → updates `.stepproof/sessions/<session_id>.json`). The hook reads it.
 
 ## The Four Sub-Systems
 
@@ -64,7 +64,7 @@ Rejected alternatives:
 
 File: `.stepproof/sessions/<session_id>.json`.
 
-Written by: the MCP server, on tool calls that change run state. Never written by the hook.
+Written by: the runtime, on HTTP calls that change run state (driven by the CLI, agents, scripts, or any other client). Never written by the hook.
 
 ```json
 {
@@ -119,7 +119,6 @@ bash_patterns:
 mcp_tools:
   # MCP tools classified by their registered name.
   "mcp__cerebro__deploy_production": { action_type: deploy.production, ring: 3 }
-  "mcp__stepproof__.*":              { action_type: stepproof.meta,    ring: 0 }
 
 path_classifications:
   # When Write/Edit target-matches these globs, override ring.
@@ -160,7 +159,7 @@ The port `8787` is a last-resort fallback, not a load-bearing default. Every com
 }
 ```
 
-**Writer.** Whichever component owns the runtime — the MCP server's embedded runtime or a standalone `stepproof runtime` daemon — publishes the file atomically (tmp + fsync + rename) once its port is bound. It also registers an `atexit` hook and SIGTERM/SIGINT handlers so the file disappears on clean shutdown. The MCP server implementation lives in `packages/stepproof-mcp/src/stepproof_mcp/server.py`; the primitives it uses are in `packages/stepproof-state/`.
+**Writer.** The owning process — typically `stepproof runtime`, or any test harness that spins up an embedded runtime via `stepproof_runtime.embedded.start_embedded_runtime` — publishes the file atomically (tmp + fsync + rename) once its port is bound. It also registers an `atexit` hook and SIGTERM/SIGINT handlers so the file disappears on clean shutdown. The embedded helpers live in `packages/stepproof-runtime/src/stepproof_runtime/embedded.py`; the file-writing primitives are in `packages/stepproof-state/`.
 
 **Reader.** The hook resolves the daemon URL on each invocation:
 
@@ -170,7 +169,7 @@ The port `8787` is a last-resort fallback, not a load-bearing default. Every com
 
 **Why PID-liveness, not URL ping.** The hook runs on every tool call; any extra HTTP round-trip dominates the latency budget. PID-liveness is a syscall. A live PID with a dead port is rare and will be caught by the actual policy-eval call a few milliseconds later; a dead PID with a stale URL file is common (`kill -9`, crashes) and must be reaped cheaply.
 
-**Active-run binding.** When the agent declares a plan (`stepproof_keep_me_honest`) or starts a runbook (`stepproof_run_start`), the MCP server also writes `.stepproof/active-run.json`:
+**Active-run binding.** When the agent declares a plan (`stepproof plan declare`) or starts a runbook (`stepproof run start`), the runtime also writes `.stepproof/active-run.json`:
 
 ```json
 {
@@ -200,7 +199,6 @@ stepproof install
   → edits .claude/settings.json to register hooks with matchers
   → writes .claude/agents/stepproof/verifier-tier2.md (disallowedTools enforced)
   → writes .claude/commands/runbook-start.md (and 5 others)
-  → edits .mcp.json to register stepproof MCP server
   → creates .stepproof/ with default config and action_classification.yaml
 ```
 
@@ -315,7 +313,7 @@ That's the entire bridge. ~80 lines. Classifies, short-circuits Ring 0, consults
 
 ## What's Next for the Bridge
 
-Phase 2 actually builds it. The runtime and MCP already exist; Phase 2 is:
+Phase 2 actually builds it. The runtime and CLI already exist; Phase 2 is:
 
 1. Ship `stepproof_cc_adapter` package: the 6 uv hook scripts, classification YAML, subagent definitions, slash commands, `install`/`uninstall` commands.
 2. End-to-end test: a real Claude Code session, `stepproof install`, start a run, watch the hook block raw psql, watch the agent pick up the suggested tool.

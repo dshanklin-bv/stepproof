@@ -1,21 +1,27 @@
-"""Unified `stepproof` CLI.
+"""Unified `stepproof` CLI — the single client surface for the runtime.
 
 Subcommands:
-  stepproof runtime          — start the control plane (FastAPI + SQLite)
-  stepproof mcp              — start the MCP server over stdio
-  stepproof smoke            — run the smoke tests
-  stepproof runbooks         — list runbook templates
-  stepproof run start <id>   — start a run against a template
-  stepproof run status <id>  — show current state of a run
-  stepproof run list         — list recent runs
+  stepproof runtime              — start the control plane (FastAPI + SQLite)
+  stepproof smoke                — run the smoke tests
+  stepproof runbooks             — list runbook templates
+  stepproof which-runbook <text> — choose a runbook for a plain-English intent
+  stepproof runbook get <id>     — fetch a single runbook template
+  stepproof run start <id>       — start a run against a template
+  stepproof run status <id>      — show current state of a run
+  stepproof run list             — list recent runs
   stepproof step complete <run_id> <step_id> --evidence k=v ...
-  stepproof audit            — tail the audit log
-  stepproof metrics          — off-rails rate + counters from events.jsonl
-  stepproof install          — wire StepProof into the current project's Claude Code
+  stepproof plan declare <file>  — submit an inline plan (keep-me-honest)
+  stepproof policy evaluate ...  — gate-check a proposed action
+  stepproof heartbeat <run_id>   — refresh liveness for an active run
+  stepproof audit                — tail the audit log
+  stepproof metrics              — off-rails rate + counters from events.jsonl
+  stepproof install              — wire StepProof into Claude Code
+  stepproof init                 — initialize .stepproof/ in a project
   stepproof version
 
-The CLI talks to the runtime over HTTP (STEPPROOF_URL) except for `runtime`/`mcp`
-which are the daemon entrypoints themselves.
+The CLI talks to the runtime over HTTP (STEPPROOF_URL) except for `runtime`,
+which is the daemon entrypoint itself. Hooks, scripts, and agents all share
+this single surface — there is no MCP server.
 """
 
 from __future__ import annotations
@@ -53,16 +59,12 @@ def _http_post(path: str, body: dict) -> Any:
 def cmd_runtime(args: argparse.Namespace) -> int:
     import uvicorn
 
+    from stepproof_runtime.embedded import publish_running_url
+
     host = args.host or os.getenv("STEPPROOF_HOST", "127.0.0.1")
     port = args.port or int(os.getenv("STEPPROOF_PORT", "8787"))
+    publish_running_url(f"http://{host}:{port}")
     uvicorn.run("stepproof_runtime.api:app", host=host, port=port, reload=False)
-    return 0
-
-
-def cmd_mcp(args: argparse.Namespace) -> int:
-    from stepproof_mcp.server import main as mcp_main
-
-    mcp_main()
     return 0
 
 
@@ -77,6 +79,282 @@ def cmd_runbooks(args: argparse.Namespace) -> int:
             f"  {rb['template_id']:40s}  v{rb['version']:6s}  "
             f"{rb['risk_level']:8s}  {rb['steps_count']} steps"
         )
+    return 0
+
+
+_RUNBOOK_ROUTES: list[tuple[str, list[set[str]], str]] = [
+    (
+        "rb-ship-to-staging",
+        [
+            {"ship", "staging"},
+            {"merge", "develop"},
+            {"deploy", "staging"},
+            {"pr", "develop"},
+            {"feature", "branch"},
+        ],
+        "Ship a feature branch to staging: issue, PR, CI, merge, deploy, smoke test",
+    ),
+    (
+        "rb-promote-to-production",
+        [
+            {"promote", "production"},
+            {"production", "deploy"},
+            {"merge", "main"},
+            {"release", "production"},
+        ],
+        "Promote staging to production: Rhea gate required",
+    ),
+    (
+        "rb-quick-fix",
+        [
+            {"quick", "fix"},
+            {"typo"},
+            {"one-liner"},
+            {"hotfix"},
+            {"css", "fix"},
+            {"parse", "bug"},
+        ],
+        "Small bug fix: one-liner, typo, CSS tweak. No full ceremony",
+    ),
+    (
+        "rb-apply-migration",
+        [
+            {"migration"},
+            {"ddl"},
+            {"schema", "change"},
+            {"alter", "table"},
+            {"create", "table"},
+            {"sql", "function"},
+        ],
+        "Apply a Supabase migration from cerebro-migrations",
+    ),
+    (
+        "rb-data-daemon-deploy",
+        [
+            {"data-daemon", "deploy"},
+            {"pipeline", "deploy"},
+            {"daemon", "deploy"},
+            {"extraction", "deploy"},
+            {"connector", "deploy"},
+        ],
+        "Deploy data-daemon extraction pipeline",
+    ),
+    (
+        "rb-ship-cerebro-mcp",
+        [
+            {"cerebro-mcp", "deploy"},
+            {"cloudflare", "deploy"},
+            {"mcp", "ship"},
+            {"wrangler", "deploy"},
+            {"cerebro-mcp", "ship"},
+        ],
+        "Ship cerebro-mcp to Cloudflare Workers",
+    ),
+    (
+        "rb-page-audit",
+        [
+            {"page", "audit"},
+            {"dashboard", "audit"},
+            {"stale", "page"},
+            {"page", "data"},
+            {"page", "broken"},
+            {"why", "page", "show"},
+        ],
+        "Audit a dashboard page after shipping a data source or registry",
+    ),
+    (
+        "rb-verify-data",
+        [
+            {"verify", "data"},
+            {"data", "correct"},
+            {"numbers", "right"},
+            {"ground", "truth"},
+            {"parity"},
+        ],
+        "Verify dashboard data against warehouse ground truth",
+    ),
+    (
+        "rb-vendor-onboard",
+        [
+            {"vendor", "onboard"},
+            {"new", "vendor"},
+            {"api", "onboard"},
+            {"connector", "new"},
+        ],
+        "Onboard a new vendor API: probe, vault, prototype, pipeline",
+    ),
+    (
+        "rb-bless-period",
+        [
+            {"bless", "period"},
+            {"golden", "fixture"},
+            {"close", "period"},
+            {"accounting", "period"},
+        ],
+        "Bless a closed accounting period as golden fixture",
+    ),
+    (
+        "rb-merge-t1",
+        [
+            {"merge", "t1"},
+            {"production", "pr"},
+            {"tier1", "merge"},
+        ],
+        "Merge a PR to a Tier 1 production repo",
+    ),
+    (
+        "rb-chronicle-release",
+        [
+            {"chronicle"},
+            {"newsletter"},
+            {"edition"},
+        ],
+        "Publish a new edition of The Cerebro Chronicle",
+    ),
+    (
+        "rb-checkpoint",
+        [
+            {"checkpoint"},
+            {"land"},
+            {"touch-and-go"},
+            {"session", "save"},
+        ],
+        "Session checkpoint: land or touch-and-go",
+    ),
+    (
+        "rb-forge-runbook",
+        [
+            {"new", "runbook"},
+            {"create", "runbook"},
+            {"forge", "runbook"},
+            {"ceremony", "create"},
+            {"new", "ceremony"},
+        ],
+        "Create a new StepProof runbook from a successful manual run",
+    ),
+]
+
+
+def _rank_runbooks(intent: str) -> dict[str, Any]:
+    words = set(intent.lower().split())
+    matches: list[dict[str, Any]] = []
+
+    for template_id, trigger_sets, description in _RUNBOOK_ROUTES:
+        hit_count = sum(1 for trigger_set in trigger_sets if trigger_set.issubset(words))
+        if hit_count:
+            matches.append(
+                {
+                    "template_id": template_id,
+                    "description": description,
+                    "relevance": hit_count,
+                }
+            )
+
+    matches.sort(key=lambda match: match["relevance"], reverse=True)
+    if not matches:
+        return {
+            "matches": [],
+            "advice": (
+                "No runbook matches this intent. If this is a risky or repeatable "
+                "action, consider creating one with rb-forge-runbook."
+            ),
+        }
+
+    return {
+        "matches": matches,
+        "recommended": matches[0]["template_id"],
+        "advice": f"Use {matches[0]['template_id']}: {matches[0]['description']}",
+    }
+
+
+def cmd_which_runbook(args: argparse.Namespace) -> int:
+    result = _rank_runbooks(args.intent)
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if not result["matches"]:
+        print(result["advice"])
+        return 1
+
+    print(result["advice"])
+    for match in result["matches"]:
+        print(
+            f"  {match['template_id']:32s} relevance={match['relevance']} "
+            f"{match['description']}"
+        )
+    return 0
+
+
+def cmd_runbook_get(args: argparse.Namespace) -> int:
+    data = _http_get(f"/runbooks/{args.template_id}")
+    print(json.dumps(data, indent=2))
+    return 0
+
+
+def cmd_plan_declare(args: argparse.Namespace) -> int:
+    """Submit an inline plan loaded from a YAML/JSON file.
+
+    The file must contain ``intent`` and ``steps`` per the /plans/declare
+    contract; ``environment``, ``owner_id``, ``agent_id`` and ``risk_level``
+    can be overridden via flags.
+    """
+    from pathlib import Path
+
+    src = Path(args.file)
+    if not src.exists():
+        print(f"plan file not found: {src}", file=sys.stderr)
+        return 2
+
+    text = src.read_text()
+    if src.suffix in (".yaml", ".yml"):
+        import yaml
+        body = yaml.safe_load(text) or {}
+    else:
+        body = json.loads(text)
+
+    if args.env:
+        body["environment"] = args.env
+    body.setdefault("owner_id", args.owner or os.getenv("USER", "unknown"))
+    body.setdefault("agent_id", args.agent or "cli")
+    body.setdefault("risk_level", args.risk)
+
+    import httpx
+
+    base = os.getenv("STEPPROOF_URL", "http://127.0.0.1:8787").rstrip("/")
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        r = c.post("/plans/declare", json=body)
+        if r.status_code == 422:
+            print(json.dumps({"status": "rejected", **r.json().get("detail", {})}, indent=2))
+            return 1
+        r.raise_for_status()
+        print(json.dumps(r.json(), indent=2))
+        return 0
+
+
+def cmd_policy_evaluate(args: argparse.Namespace) -> int:
+    body = {
+        "tool": args.tool,
+        "action_type": args.action_type,
+        "message": args.message,
+        "target_env": args.env,
+        "run_id": args.run_id,
+        "step_id": args.step_id,
+        "actor_id": args.actor or "cli",
+        "human_owner_id": args.owner or os.getenv("USER", "unknown"),
+    }
+    data = _http_post("/policy/evaluate", body)
+    print(json.dumps(data, indent=2))
+    decision = (data.get("decision") or "").lower()
+    return 0 if decision in ("allow", "audit", "transform") else 1
+
+
+def cmd_heartbeat(args: argparse.Namespace) -> int:
+    data = _http_post(
+        f"/runs/{args.run_id}/heartbeat",
+        {"ttl_seconds": args.ttl},
+    )
+    print(json.dumps(data, indent=2))
     return 0
 
 
@@ -376,14 +654,62 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--port", type=int)
     pr.set_defaults(func=cmd_runtime)
 
-    pm = sub.add_parser("mcp", help="Start the MCP server over stdio")
-    pm.set_defaults(func=cmd_mcp)
-
     ps = sub.add_parser("smoke", help="Run the smoke test suite")
     ps.set_defaults(func=cmd_smoke)
 
     prb = sub.add_parser("runbooks", help="List runbook templates")
     prb.set_defaults(func=cmd_runbooks)
+
+    pwhich = sub.add_parser(
+        "which-runbook",
+        help="Choose a runbook for a plain-English intent",
+    )
+    pwhich.add_argument("intent", help="Plain-English work intent")
+    pwhich.add_argument("--json", action="store_true", help="Emit raw JSON")
+    pwhich.set_defaults(func=cmd_which_runbook)
+
+    prbg = sub.add_parser("runbook", help="Runbook lookup")
+    prbg_sub = prbg.add_subparsers(dest="runbook_cmd", required=True)
+    prbg_get = prbg_sub.add_parser("get", help="Fetch a single runbook template")
+    prbg_get.add_argument("template_id")
+    prbg_get.set_defaults(func=cmd_runbook_get)
+
+    pplan = sub.add_parser("plan", help="Plan lifecycle commands")
+    pplan_sub = pplan.add_subparsers(dest="plan_cmd", required=True)
+    pplan_declare = pplan_sub.add_parser(
+        "declare",
+        help="Declare an inline plan (keep-me-honest) from a YAML or JSON file",
+    )
+    pplan_declare.add_argument("file", help="Path to plan YAML or JSON")
+    pplan_declare.add_argument("--env", default="staging")
+    pplan_declare.add_argument("--owner")
+    pplan_declare.add_argument("--agent")
+    pplan_declare.add_argument(
+        "--risk", default="medium", choices=["low", "medium", "high"]
+    )
+    pplan_declare.set_defaults(func=cmd_plan_declare)
+
+    ppol = sub.add_parser("policy", help="Policy commands")
+    ppol_sub = ppol.add_subparsers(dest="policy_cmd", required=True)
+    ppol_eval = ppol_sub.add_parser(
+        "evaluate", help="Gate-check a proposed action against active policy"
+    )
+    ppol_eval.add_argument("--tool", required=True)
+    ppol_eval.add_argument("--action-type", required=True, dest="action_type")
+    ppol_eval.add_argument("--message", default="")
+    ppol_eval.add_argument("--env", default="staging")
+    ppol_eval.add_argument("--run-id", dest="run_id")
+    ppol_eval.add_argument("--step-id", dest="step_id")
+    ppol_eval.add_argument("--actor")
+    ppol_eval.add_argument("--owner")
+    ppol_eval.set_defaults(func=cmd_policy_evaluate)
+
+    phb = sub.add_parser(
+        "heartbeat", help="Refresh liveness for an active run (ADR-0003)"
+    )
+    phb.add_argument("run_id")
+    phb.add_argument("--ttl", type=int, default=300, help="TTL seconds (default 300)")
+    phb.set_defaults(func=cmd_heartbeat)
 
     prun = sub.add_parser("run", help="Run lifecycle commands")
     prun_sub = prun.add_subparsers(dest="run_cmd", required=True)

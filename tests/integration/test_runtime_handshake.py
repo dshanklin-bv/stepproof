@@ -40,7 +40,7 @@ from stepproof_state import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DRIVER = Path(__file__).parent / "_mcp_driver.py"
+DRIVER = Path(__file__).parent / "_runtime_driver.py"
 HOOK = (
     REPO_ROOT
     / "packages"
