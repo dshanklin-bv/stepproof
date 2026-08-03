@@ -1,3 +1,5 @@
+> **[RETIRED]** This project was sunset on 2026-08-03. See [RETIRED.md](./RETIRED.md).
+
 # StepProof
 
 **AI is trained to complete the mission, not follow exact instructions.**
